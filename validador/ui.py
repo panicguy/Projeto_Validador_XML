@@ -2,6 +2,7 @@
 import ctypes
 import os
 import sys
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QLockFile, QObject, Qt, QTimer, Signal
@@ -73,6 +74,7 @@ class Modelo(QAbstractTableModel):
 
 class Sinais(QObject):
     evento = Signal(str, str)
+    saldo_capmonster = Signal(bool, str)
 
 
 def icone() -> QIcon:
@@ -113,6 +115,8 @@ class Janela(QMainWindow):
         self.sair_de_verdade = False
         self.sinais = Sinais()
         self.sinais.evento.connect(self.ao_evento)
+        self.sinais.saldo_capmonster.connect(self.ao_saldo_capmonster)
+        self._chave_capmonster_pendente = ""
         self.setWindowTitle("Validador NF-e SEFAZ")
         self.setWindowIcon(icone())
         self.resize(1200, 760)
@@ -231,11 +235,23 @@ class Janela(QMainWindow):
         f.addRow(self.c_bandeja)
         f.addRow(self.c_notif)
         f.addRow(self._botao("Salvar configurações", self.salvar_config, True))
+        self.c_capmonster = QLineEdit()
+        self.c_capmonster.setEchoMode(QLineEdit.Password)
+        self.c_capmonster.setPlaceholderText(
+            "Chave salva" if self.cfg["capmonster_api_key"] else "Chave de API do CapMonster")
+        linha_capmonster = QHBoxLayout()
+        linha_capmonster.addWidget(self.c_capmonster)
+        self.b_capmonster = self._botao("Conectar / consultar saldo", self.conectar_capmonster)
+        linha_capmonster.addWidget(self.b_capmonster)
+        f.addRow("CapMonster Cloud", linha_capmonster)
+        self.saldo_capmonster = QLabel("Conta ainda não verificada nesta sessão.")
+        self.saldo_capmonster.setWordWrap(True)
+        f.addRow(self.saldo_capmonster)
         nota = QLabel(
-            "A senha é cifrada pelo Windows (DPAPI) e só pode ser lida pelo seu usuário.\n"
+            "A senha e a chave CapMonster são cifradas pelo Windows (DPAPI).\n"
             "No portal, as consultas são uma de cada vez, numa janela visível e separada do seu "
-            "navegador. A resolução automática de captcha não é oferecida: o portal usa o captcha "
-            "para impedir consultas automáticas.")
+            "navegador. O CapMonster permite verificar a conta e o saldo. "
+            "O captcha do Portal Nacional é resolvido manualmente.")
         nota.setWordWrap(True)
         f.addRow(nota)
         return w
@@ -319,6 +335,52 @@ class Janela(QMainWindow):
             self.c_senha.setPlaceholderText("(senha salva — deixe em branco para manter)")
         config.salvar(self.cfg)
         self.statusBar().showMessage("Configurações salvas", 4000)
+
+    def conectar_capmonster(self):
+        from .capmonster import ErroCapMonster, consultar_saldo
+
+        digitada = self.c_capmonster.text().strip()
+        try:
+            chave = digitada or os.environ.get("CAPMONSTER_API_KEY", "").strip()
+            if not chave:
+                chave = config.revelar(self.cfg["capmonster_api_key"])
+        except (OSError, ValueError):
+            self.saldo_capmonster.setText("Não foi possível ler a chave salva. Informe-a novamente.")
+            return
+        if not chave:
+            self.saldo_capmonster.setText("Informe a chave de API do painel CapMonster Cloud.")
+            return
+
+        self._chave_capmonster_pendente = digitada
+        self.c_capmonster.setEnabled(False)
+        self.b_capmonster.setEnabled(False)
+        self.saldo_capmonster.setText("Verificando conexão…")
+
+        def verificar():
+            try:
+                saldo = consultar_saldo(chave)
+                self.sinais.saldo_capmonster.emit(True, f"Conectado — saldo US$ {saldo:f}")
+            except ErroCapMonster as erro:
+                self.sinais.saldo_capmonster.emit(False, str(erro))
+
+        threading.Thread(target=verificar, daemon=True).start()
+
+    def ao_saldo_capmonster(self, sucesso, mensagem):
+        self.b_capmonster.setEnabled(True)
+        self.c_capmonster.setEnabled(True)
+        chave = self._chave_capmonster_pendente
+        self._chave_capmonster_pendente = ""
+        if sucesso and chave:
+            try:
+                cfg = {**self.cfg, "capmonster_api_key": config.proteger(chave)}
+                config.salvar(cfg)
+                self.cfg = cfg
+            except (OSError, ValueError):
+                self.saldo_capmonster.setText(f"{mensagem}. Não foi possível salvar a chave.")
+                return
+            self.c_capmonster.clear()
+            self.c_capmonster.setPlaceholderText("Chave salva")
+        self.saldo_capmonster.setText(mensagem)
 
     # ---------- consultas ----------
     def _fabrica(self):

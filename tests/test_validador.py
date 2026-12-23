@@ -1,6 +1,7 @@
 import datetime
 import threading
 import time
+from decimal import Decimal
 
 import pytest
 from cryptography import x509
@@ -9,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from openpyxl import Workbook, load_workbook
 
-from validador import chaves, config, planilha, portal, sefaz_ws, status
+from validador import capmonster, chaves, config, planilha, portal, sefaz_ws, status
 from validador.banco import Banco
 from validador.motor import Motor
 from validador.status import Resultado
@@ -29,6 +30,34 @@ def test_digito_verificador():
     assert chaves.validar(chave(cnpj="12ABC34501DE35")) is None  # CNPJ alfanumérico
     assert chaves.normalizar(" NFe" + c) == c
     assert chaves.dados_da_chave(chave(123))["numero"] == "123"
+
+
+@pytest.mark.parametrize("resposta, esperado", [
+    ({"errorId": 0, "balance": "1.2345"}, Decimal("1.2345")),
+    ({"errorId": 0, "balance": 0}, Decimal("0")),
+    ({"errorId": 1, "errorCode": "ERROR_KEY_DOES_NOT_EXIST"}, "rejeitada"),
+    ({"errorId": 0, "balance": "NaN"}, "inválida"),
+])
+def test_capmonster_saldo(monkeypatch, resposta, esperado):
+    def post(url, **kwargs):
+        assert url == "https://api.capmonster.cloud/getBalance"
+        assert kwargs["json"] == {"clientKey": "chave-de-teste"}
+        assert kwargs["allow_redirects"] is False
+
+        class Resposta:
+            status_code = 200
+
+            def json(self):
+                return resposta
+
+        return Resposta()
+
+    monkeypatch.setattr(capmonster.requests, "post", post)
+    if isinstance(esperado, Decimal):
+        assert capmonster.consultar_saldo("chave-de-teste") == esperado
+    else:
+        with pytest.raises(capmonster.ErroCapMonster, match=esperado):
+            capmonster.consultar_saldo("chave-de-teste")
 
 
 def test_importar_exportar(tmp_path):

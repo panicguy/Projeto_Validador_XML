@@ -17,11 +17,19 @@ Feito em Python com PySide6, Playwright, SQLite e openpyxl.
 - Histórico de consultas, exportação para Excel com cores.
 - Bandeja do sistema, notificações do Windows e execução fora da thread da interface.
 - Progresso salvo a cada consulta; continua de onde parou.
+- Conexão com a conta CapMonster Cloud e consulta de saldo nas configurações.
 
-## Instalação
+## Download para Windows
 
-Requisitos: Windows 10/11, Python 3.11 e Microsoft Edge ou Google Chrome.
-O executável não está no repositório; gere-o com:
+Baixe o [ValidadorNFe.exe nas Releases](https://github.com/panicguy/Projeto_Validador_XML/releases/latest).
+Coloque o arquivo em uma pasta com permissão de gravação e execute-o no Windows 10/11.
+O executável inclui o Python e as dependências. Para o modo Portal, é necessário ter
+Microsoft Edge ou Google Chrome. Importe sua própria planilha pelo aplicativo.
+
+### Gerar o executável a partir do código-fonte
+
+Requisitos de desenvolvimento: Python 3.11 e Microsoft Edge ou Google Chrome.
+Para gerar o executável, use:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -43,6 +51,17 @@ py -3.11 -m venv .venv
 3. Clique em **Iniciar**.
 4. No modo Portal, resolva o captcha na janela que abrir; o programa lê o resultado e segue.
 5. `Resultado_Validacao.xlsx` é atualizado a cada 10 consultas, ao pausar, ao terminar e ao fechar.
+
+### Conectar a conta CapMonster Cloud
+
+1. Entre no [painel do CapMonster Cloud](https://capmonster.cloud/pt-BR/) e obtenha sua chave de API.
+2. Abra **Configurações** no Validador, cole a chave no campo **CapMonster Cloud** e clique em
+   **Conectar / consultar saldo**.
+3. O programa confirma a autenticação pelo método oficial `getBalance` e mostra o saldo em
+   dólares. A chave é salva com a DPAPI do Windows após uma autenticação bem-sucedida.
+
+Também é possível disponibilizar a chave pela variável de ambiente `CAPMONSTER_API_KEY`.
+A consulta de saldo é independente da consulta fiscal e continua disponível no modo Web Service.
 
 ## Metodologia
 
@@ -118,7 +137,7 @@ Se for preciso ajustá-lo, veja a função `interpretar` em `validador/portal.py
 
 - SQLite (`dados\validador.db`) com notas, lotes, itens e histórico.
 - Cada resultado é gravado assim que chega.
-- A senha do certificado é cifrada com a DPAPI do Windows.
+- A senha do certificado e a chave CapMonster são cifradas com a DPAPI do Windows.
 - A chave privada só é gravada em disco cifrada, em arquivo temporário apagado em seguida.
 - Textos vindos de fora são gravados no Excel como texto, nunca como fórmula.
 - O `.gitignore` impede publicar planilhas, certificados, banco e perfil do navegador.
@@ -137,9 +156,8 @@ AUTORIZAÇÃO, DATA DE EMISSÃO, CNPJ EMITENTE, VALOR TOTAL, DATA E HORA DA CONS
 
 ## Decisões de projeto
 
-- **Sem resolução automática de captcha.** A integração com o CapMonster foi avaliada e não
-  implementada: o portal usa o captcha para impedir consultas automáticas. Por isso também não
-  há API Key, consulta de saldo nem controle de gastos.
+- **Consulta de saldo do CapMonster:** a autenticação da conta está disponível nas configurações.
+  As consultas ao Portal Nacional permanecem assistidas, com resolução manual de captcha.
 - **Sem modo headless no portal**, pois o captcha precisa ser visto por uma pessoa.
 - **Automação sem intervenção** exige um caminho oficial: o Web Service com certificado A1.
 
@@ -170,6 +188,7 @@ AUTORIZAÇÃO, DATA DE EMISSÃO, CNPJ EMITENTE, VALOR TOTAL, DATA E HORA DA CONS
 | `validador/portal.py` | consulta assistida (Playwright) |
 | `validador/sefaz_ws.py` | Web Service 4.00 |
 | `validador/config.py` | preferências e DPAPI |
+| `validador/capmonster.py` | autenticação e saldo CapMonster Cloud |
 | `validador/ui.py` | interface PySide6 |
 | `validador/autoteste.py` | verificação do executável |
 | `tests/` | testes automatizados |

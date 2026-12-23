@@ -26,6 +26,7 @@ PADRAO = {
     "modo": "portal",            # portal | webservice
     "certificado": "",
     "senha_certificado": "",     # cifrada com DPAPI
+    "capmonster_api_key": "",     # cifrada com DPAPI
     "ambiente": 1,               # 1 produção, 2 homologação
     "intervalo": 3.0,            # segundos entre consultas
     "simultaneas": 1,            # só Web Service
