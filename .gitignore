@@ -1,0 +1,14 @@
+# Dados fiscais e do usuário: nunca publicar
+*.xlsx
+*.xlsm
+*.pfx
+*.p12
+*.pem
+dados/
+
+# Ambiente e gerados
+.venv/
+build/
+*.exe
+__pycache__/
+.pytest_cache/

@@ -1,0 +1,8 @@
+PySide6-Essentials
+playwright
+openpyxl
+requests
+cryptography
+truststore
+pyinstaller
+pytest
