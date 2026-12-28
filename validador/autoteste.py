@@ -15,9 +15,24 @@ def executar() -> int:
             lista = planilha.ler_chaves(origem)
             rel["chaves"] = len(lista)
             rel["validas_localmente"] = sum(chaves.validar(c) is None for c in lista)
+        from .chrome_habitual import ChromeHabitual
+        from .portal import interpretar
+        from . import status
+        navegador = ChromeHabitual(1, lambda: False, lambda *_: None)
+        try:
+            rel["habitual"] = navegador.navegador
+        finally:
+            navegador.fechar()
+        chave = "0" * 44
+        resposta = f"Chave de acesso {chave}\nEventos e Serviços\nAutorização de Uso\n135260000000001"
+        resultado = interpretar(resposta, chave)
+        if not resultado or resultado.status != status.VALIDA:
+            raise ValueError("Falha de leitura do resumo simulado")
+        rel["resumo"] = resultado.situacao
         from playwright.sync_api import sync_playwright
         with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
-            ctx = pw.chromium.launch_persistent_context(tmp, channel="msedge", headless=True)
+            canal = config.navegador_portal().removesuffix(".exe")
+            ctx = pw.chromium.launch_persistent_context(tmp, channel=canal, headless=True, chromium_sandbox=True)
             rel["navegador"] = ctx.pages[0].evaluate("navigator.userAgent")
             ctx.close()
         from . import sefaz_ws, ui  # noqa: F401 - confirma que foram empacotados

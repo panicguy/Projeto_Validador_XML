@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QLockFile, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QShortcut, QAction, QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
@@ -61,7 +61,7 @@ class Modelo(QAbstractTableModel):
     def data(self, indice, papel=Qt.DisplayRole):
         linha = self.linhas[indice.row()]
         campo = self.colunas[indice.column()][1]
-        valor = linha.get(campo)
+        valor = status.situacao_exibida(linha) if campo == "situacao" else linha.get(campo)
         if papel in (Qt.DisplayRole, Qt.ToolTipRole):
             if valor is None:
                 return ""
@@ -74,7 +74,9 @@ class Modelo(QAbstractTableModel):
 
 class Sinais(QObject):
     evento = Signal(str, str)
+    manual = Signal(object)
     saldo_capmonster = Signal(bool, str)
+    resultado_hekt = Signal(str)
 
 
 def icone() -> QIcon:
@@ -107,6 +109,7 @@ class Janela(QMainWindow):
     def __init__(self):
         super().__init__()
         self.cfg = config.carregar()
+        self.navegador = "Edge" if config.navegador_portal() == "msedge.exe" else "Chrome"
         self.banco = Banco(config.pasta_dados() / "validador.db")
         self.lote = None
         self.motor = None
@@ -114,8 +117,11 @@ class Janela(QMainWindow):
         self.pendentes_de_exportar = 0
         self.sair_de_verdade = False
         self.sinais = Sinais()
+        self.manual = None
+        self.sinais.manual.connect(self.pedir_consulta)
         self.sinais.evento.connect(self.ao_evento)
         self.sinais.saldo_capmonster.connect(self.ao_saldo_capmonster)
+        self.sinais.resultado_hekt.connect(self.ao_resultado_hekt)
         self._chave_capmonster_pendente = ""
         self.setWindowTitle("Validador NF-e SEFAZ")
         self.setWindowIcon(icone())
@@ -169,7 +175,7 @@ class Janela(QMainWindow):
         self.cartoes = {}
         itens = [("total", "Chaves na planilha"), ("consultadas", "Consultadas"),
                  ("validas", "Válidas"), ("invalidas", "Inválidas / canceladas"),
-                 ("pendentes", "Pendentes"), ("erros", "Erros"), ("tempo", "Tempo estimado")]
+                 ("pendentes", "Pendentes"), ("ausentes", "Não localizadas"), ("erros", "Erros"), ("tempo", "Tempo estimado")]
         cores = {"validas": "#1e7b34", "invalidas": "#b3261e", "pendentes": "#9a6700", "erros": "#5f6b7a"}
         for i, (nome, titulo) in enumerate(itens):
             quadro = QFrame(objectName="cartao")
@@ -186,6 +192,21 @@ class Janela(QMainWindow):
         self.aviso = QLabel()
         self.aviso.setWordWrap(True)
         v.addWidget(self.aviso)
+        self.painel_manual = QWidget()
+        linha = QHBoxLayout(self.painel_manual)
+        linha.setContentsMargins(0, 0, 0, 0)
+        self.chave_manual = QLineEdit()
+        self.chave_manual.setReadOnly(True)
+        self.chave_manual.setFocusPolicy(Qt.NoFocus)
+        linha.addWidget(self.chave_manual)
+        linha.addWidget(self._botao("Copiar chave", self.copiar_chave))
+        linha.addWidget(self._botao("Abrir portal no Chrome", self.abrir_portal))
+        linha.addWidget(self._botao("Colar resultado (Ctrl+V)", self.colar_resultado, True))
+        self.atalho_resultado = QShortcut("Ctrl+V", painel)
+        self.atalho_resultado.setEnabled(False)
+        self.atalho_resultado.activated.connect(self.colar_resultado)
+        self.painel_manual.hide()
+        v.addWidget(self.painel_manual)
         self.modelo = Modelo([(t, c) for t, c, _ in COLUNAS])
         v.addWidget(self._tabela(self.modelo, [340, 130, 210, 260, 110, 180, 120, 130, 110, 160, 90]))
         abas.addTab(painel, "Painel")
@@ -202,9 +223,12 @@ class Janela(QMainWindow):
         w = QWidget()
         f = QFormLayout(w)
         self.c_modo = QComboBox()
-        self.c_modo.addItem("Portal Nacional — assistida (você resolve o captcha)", "portal")
+        self.c_modo.addItem(f"Portal Nacional — {self.navegador} habitual (preenchimento e leitura automáticos)", "portal")
+        self.c_modo.addItem("Portal Nacional — copiar e colar manualmente", "manual")
+        self.c_modo.addItem("Portal Nacional — janela separada (preenchimento e leitura assistidos)", "assistido")
         self.c_modo.addItem("Web Service NFeConsultaProtocolo 4.00 — certificado A1", "webservice")
         self.c_modo.setCurrentIndex(self.c_modo.findData(self.cfg["modo"]))
+        self.c_modo.currentIndexChanged.connect(self.mudar_modo)
         self.c_cert = QLineEdit(self.cfg["certificado"])
         linha = QHBoxLayout()
         linha.addWidget(self.c_cert)
@@ -231,7 +255,7 @@ class Janela(QMainWindow):
         f.addRow("Intervalo entre consultas", self.c_intervalo)
         f.addRow("Consultas simultâneas (só Web Service)", self.c_simult)
         f.addRow("Tentativas em falhas temporárias", self.c_tent)
-        f.addRow("Espera máxima pelo captcha", self.c_espera)
+        f.addRow("Espera pelo captcha no portal", self.c_espera)
         f.addRow(self.c_bandeja)
         f.addRow(self.c_notif)
         f.addRow(self._botao("Salvar configurações", self.salvar_config, True))
@@ -247,11 +271,16 @@ class Janela(QMainWindow):
         self.saldo_capmonster = QLabel("Conta ainda não verificada nesta sessão.")
         self.saldo_capmonster.setWordWrap(True)
         f.addRow(self.saldo_capmonster)
+        self.b_hekt = self._botao("Executar demonstração local", self.testar_hekt)
+        f.addRow("Extensão hektCaptcha", self.b_hekt)
+        self.resultado_hekt = QLabel("Verifica o carregamento da extensão em um Chromium temporário.")
+        self.resultado_hekt.setWordWrap(True)
+        f.addRow(self.resultado_hekt)
         nota = QLabel(
             "A senha e a chave CapMonster são cifradas pelo Windows (DPAPI).\n"
-            "No portal, as consultas são uma de cada vez, numa janela visível e separada do seu "
-            "navegador. O CapMonster permite verificar a conta e o saldo. "
-            "O captcha do Portal Nacional é resolvido manualmente.")
+            f"No {self.navegador} habitual, mantenha a aba do portal aberta e resolva o captcha de cada nota. "
+            "O Windows usa os controles de acessibilidade da janela de consulta para "
+            "preencher a chave, enviar e ler o resultado.")
         nota.setWordWrap(True)
         f.addRow(nota)
         return w
@@ -271,7 +300,7 @@ class Janela(QMainWindow):
         self.bandeja.messageClicked.connect(self.mostrar)
         self.bandeja.show()
         self.lembrete = QTimer(self, singleShot=True, interval=45000, timeout=lambda: self.notificar(
-            "Intervenção necessária", "Resolva o captcha na janela do portal para continuar."))
+            "Intervenção necessária", "Resolva o captcha no portal. O validador clicará em Continuar."))
 
     # ---------- dados ----------
     def carregar_inicial(self):
@@ -322,6 +351,12 @@ class Janela(QMainWindow):
         arquivo, _ = QFileDialog.getOpenFileName(self, "Certificado A1", "", "Certificado (*.pfx *.p12)")
         if arquivo:
             self.c_cert.setText(arquivo)
+
+    def mudar_modo(self):
+        self.cfg["modo"] = self.c_modo.currentData()
+        config.salvar(self.cfg)
+        self.atualizar_botoes()
+        self.statusBar().showMessage("Forma de consulta salva para o próximo início.", 4000)
 
     def salvar_config(self):
         self.cfg.update(
@@ -382,6 +417,27 @@ class Janela(QMainWindow):
             self.c_capmonster.setPlaceholderText("Chave salva")
         self.saldo_capmonster.setText(mensagem)
 
+    def testar_hekt(self):
+        from .hekt_demo import ErroDemoHekt, testar_extensao
+
+        self.b_hekt.setEnabled(False)
+        self.resultado_hekt.setText("Iniciando ambiente de demonstração…")
+
+        def verificar():
+            try:
+                mensagem = testar_extensao()
+            except ErroDemoHekt as erro:
+                mensagem = str(erro)
+            except Exception:
+                mensagem = "Ocorreu um erro inesperado durante a demonstração."
+            self.sinais.resultado_hekt.emit(mensagem)
+
+        threading.Thread(target=verificar, daemon=True).start()
+
+    def ao_resultado_hekt(self, mensagem):
+        self.b_hekt.setEnabled(True)
+        self.resultado_hekt.setText(mensagem)
+
     # ---------- consultas ----------
     def _fabrica(self):
         """Devolve a função que cria um consultor dentro da thread de trabalho."""
@@ -392,11 +448,19 @@ class Janela(QMainWindow):
                 raise ValueError("Informe o certificado A1 em Configurações")
             contexto = carregar_contexto(cfg["certificado"], config.revelar(cfg["senha_certificado"]))
             return lambda cancelado: ConsultorWS(contexto, cfg["ambiente"])
+        if cfg["modo"] == "portal":
+            from .chrome_habitual import ChromeHabitual
+            return lambda cancelado: ChromeHabitual(
+                cfg["espera_captcha"], cancelado, self.sinais.evento.emit)
+        if cfg["modo"] == "manual":
+            from .portal import ConsultaManual
+            return lambda cancelado: ConsultaManual(cancelado, self.sinais.manual.emit)
         from .portal import ConsultorPortal
         dados = config.pasta_dados()
         return lambda cancelado: ConsultorPortal(
             dados / "navegador", dados / "diagnosticos", cfg["espera_captcha"], cancelado,
-            lambda chave: self.sinais.evento.emit("captcha", chave))
+            lambda chave: self.sinais.evento.emit("captcha", chave),
+            enviando=lambda chave: self.sinais.evento.emit("enviando", chave))
 
     def iniciar(self, filtros=None):
         if self.motor and self.motor.rodando:
@@ -447,13 +511,55 @@ class Janela(QMainWindow):
             self.motor.cancelar()
             self.aviso.setText("Cancelando…")
 
+    def pedir_consulta(self, consulta):
+        if consulta.interrompido():
+            return
+        self.manual = consulta
+        self.painel_manual.show()
+        self.atalho_resultado.setEnabled(True)
+        self.chave_manual.setText(consulta.chave)
+        self.copiar_chave()
+        if consulta.primeira:
+            self.abrir_portal()
+
+    def copiar_chave(self):
+        QApplication.clipboard().setText(self.chave_manual.text())
+        self.aviso.setText(
+            "Chave copiada. Cole no portal, resolva o captcha e envie. "
+            "Na resposta, pressione Ctrl+A e Ctrl+C. Volte ao painel e pressione Ctrl+V.")
+
+    def abrir_portal(self):
+        from .portal import abrir_chrome
+        try:
+            abrir_chrome()
+        except OSError as erro:
+            QMessageBox.warning(self, "Google Chrome", f"Falha ao abrir o Chrome. {erro}")
+
+    def colar_resultado(self):
+        if not self.manual or self.motor.cancelado():
+            return
+        if not self.manual.receber(QApplication.clipboard().text()):
+            self.aviso.setText(
+                "Confira a chave e a situação da NF-e. Copie a página inteira do resultado "
+                "com Ctrl+A e Ctrl+C e tente novamente. A chave continua pendente.")
+            return
+        self.manual = None
+        self.painel_manual.hide()
+        self.atalho_resultado.setEnabled(False)
+        self.aviso.setText("Resultado recebido. Salvando…")
+
     def ao_evento(self, tipo, dado):
-        if tipo == "captcha":
-            self.aviso.setText(f"Resolva o captcha na janela do portal — chave {dado}")
+        if tipo == "consultando":
+            self.aviso.setText(f"Preparando consulta da chave {dado}…")
+        elif tipo == "captcha":
+            self.aviso.setText(f"Resolva o captcha. O validador envia a consulta e avança automaticamente — chave {dado}")
             self.lembrete.start()
             if not getattr(self, "_avisou_captcha", False):
                 self._avisou_captcha = True
-                self.notificar("Intervenção necessária", "Resolva o captcha na janela do portal.")
+                self.notificar("Intervenção necessária", "Resolva o captcha. O validador clicará em Continuar.")
+        elif tipo == "enviando":
+            self.lembrete.stop()
+            self.aviso.setText(f"Aguardando a resposta do portal — chave {dado}")
         elif tipo == "resultado":
             self.lembrete.stop()
             nota = self.banco.nota(dado)
@@ -465,6 +571,9 @@ class Janela(QMainWindow):
             if self.pendentes_de_exportar >= 10:
                 self.exportar_automatico()
         elif tipo == "fim":
+            self.manual = None
+            self.painel_manual.hide()
+            self.atalho_resultado.setEnabled(False)
             self.lembrete.stop()
             self._avisou_captcha = False
             self.motor.aguardar(30)
@@ -484,7 +593,8 @@ class Janela(QMainWindow):
         self.cartoes["validas"].setText(str(conta(status.VALIDA)))
         self.cartoes["invalidas"].setText(str(conta(
             status.INVALIDA, status.CANCELADA, status.DENEGADA, status.CHAVE_INVALIDA)))
-        self.cartoes["pendentes"].setText(str(conta(status.PENDENTE, status.NAO_LOCALIZADA)))
+        self.cartoes["pendentes"].setText(str(conta(status.PENDENTE)))
+        self.cartoes["ausentes"].setText(str(conta(status.NAO_LOCALIZADA)))
         self.cartoes["erros"].setText(str(conta(status.ERRO)))
         self.progresso.setMaximum(max(1, len(linhas)))
         self.progresso.setValue(len(linhas) - conta(status.PENDENTE, status.ERRO))
@@ -498,6 +608,9 @@ class Janela(QMainWindow):
         rodando = bool(self.motor and self.motor.rodando)
         for b in (self.b_importar, self.b_iniciar, self.b_erros, self.b_tudo):
             b.setEnabled(not rodando)
+        self.c_modo.setEnabled(not rodando)
+        modo = {"assistido": "Janela separada", "portal": f"{self.navegador} habitual", "manual": "Manual", "webservice": "Web Service"}
+        self.b_iniciar.setText("▶ Iniciar · " + modo.get(self.cfg["modo"], f"{self.navegador} habitual"))
         self.b_pausar.setEnabled(rodando)
         self.b_cancelar.setEnabled(rodando)
         self.b_pausar.setText("▶ Retomar" if rodando and self.motor.pausado else "⏸ Pausar")

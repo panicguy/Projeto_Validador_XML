@@ -6,3 +6,4 @@ cryptography
 truststore
 pyinstaller
 pytest
+comtypes==1.5.1

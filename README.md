@@ -4,14 +4,15 @@ Sistema para Windows que consulta em lote a situação de Notas Fiscais Eletrôn
 a partir das chaves de acesso de uma planilha Excel.
 Feito em Python com PySide6, Playwright, SQLite e openpyxl.
 
-> **Estado atual:** testado com dados fictícios e páginas simuladas. Ainda **não foi validado
-> com uma consulta real à SEFAZ**. Confira os primeiros resultados contra o portal.
+O lote é consultado por chave de acesso. A coluna **VÁLIDA** indica a autorização
+da NF-e conforme a resposta recebida. Para validar um XML, é necessário examinar
+também o arquivo, o esquema e a assinatura.
 
 ## Funcionalidades
 
 - Importação automática de `Pasta1.xlsx` (aba `Planilha1`, coluna `CHAVE ACESSO`) ou de outra planilha.
 - Validação local do dígito verificador e identificação de chaves duplicadas.
-- Duas formas de consulta: Portal Nacional assistido e Web Service `NFeConsultaProtocolo` 4.00.
+- Quatro formas de consulta: navegador habitual, modo manual, janela separada e Web Service `NFeConsultaProtocolo` 4.00.
 - Painel com contadores, barra de progresso e tempo estimado.
 - Iniciar, pausar, retomar, cancelar, reprocessar erros e reconsultar tudo.
 - Histórico de consultas, exportação para Excel com cores.
@@ -19,12 +20,22 @@ Feito em Python com PySide6, Playwright, SQLite e openpyxl.
 - Progresso salvo a cada consulta; continua de onde parou.
 - Conexão com a conta CapMonster Cloud e consulta de saldo nas configurações.
 
-## Download para Windows
+## Windows portátil · v1.1.0
 
-Baixe o [ValidadorNFe.exe nas Releases](https://github.com/panicguy/Projeto_Validador_XML/releases/latest).
-Coloque o arquivo em uma pasta com permissão de gravação e execute-o no Windows 10/11.
-O executável inclui o Python e as dependências. Para o modo Portal, é necessário ter
-Microsoft Edge ou Google Chrome. Importe sua própria planilha pelo aplicativo.
+[Baixar ZIP para Windows x64](https://github.com/panicguy/Projeto_Validador_XML/releases/download/v1.1.0/ValidadorNFe-Portable-Windows-x64.zip) · [Releases e SHA-256](https://github.com/panicguy/Projeto_Validador_XML/releases/latest)
+
+1. Extraia o ZIP em uma pasta com permissão de gravação, por exemplo em Documentos.
+2. Abra **ValidadorNFe.exe**. O pacote inclui o Python e as bibliotecas, e funciona sem Excel instalado.
+3. Importe sua planilha. O pacote traz **Modelo.xlsx** em branco, com a coluna de chave em formato texto.
+4. Clique em **Iniciar**. Para o portal, use Windows 10/11 x64 com internet e Chrome ou Edge.
+   O programa prefere o Chrome e seleciona o Edge registrado no Windows se o Chrome estiver ausente.
+   Mantenha a aba ativa e resolva o captcha de cada chave.
+
+O programa cria a pasta local `dados` e o arquivo de resultados ao lado do executável.
+Para distribuir, envie o ZIP original da release. Para atualizar na mesma máquina,
+feche o programa e substitua apenas o executável. Em um computador novo, importe
+a planilha e informe de novo as credenciais opcionais. A proteção DPAPI vincula
+as credenciais ao usuário do Windows. O certificado A1 só é necessário para o Web Service.
 
 ### Gerar o executável a partir do código-fonte
 
@@ -35,7 +46,10 @@ Para gerar o executável, use:
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-O script cria o ambiente virtual, instala as dependências, roda os testes e gera
+Para montar o ZIP portátil depois de compilar, execute `.\.venv\Scripts\python tools\portable.py`.
+O empacotador testa uma cópia extraída em pasta temporária e gera o ZIP e os hashes em `dist/`.
+
+O script de build cria o ambiente virtual, instala as dependências, roda os testes e gera
 `ValidadorNFe.exe` na pasta do projeto. Para rodar sem gerar o executável:
 
 ```powershell
@@ -49,7 +63,9 @@ py -3.11 -m venv .venv
 1. Coloque a planilha `Pasta1.xlsx` na pasta do programa (ou use **Importar planilha**).
 2. Formate as chaves como **texto**: uma célula numérica perde dígitos e é marcada como inválida.
 3. Clique em **Iniciar**.
-4. No modo Portal, resolva o captcha na janela que abrir; o programa lê o resultado e segue.
+4. Em **Chrome habitual** ou **Edge habitual**, deixe a aba da consulta ativa e resolva o captcha de cada nota.
+   O programa preenche a chave, aguarda a confirmação visível, clica em **Continuar**,
+   confere o resultado e abre **Nova Consulta** para a próxima chave.
 5. `Resultado_Validacao.xlsx` é atualizado a cada 10 consultas, ao pausar, ao terminar e ao fechar.
 
 ### Conectar a conta CapMonster Cloud
@@ -62,6 +78,19 @@ py -3.11 -m venv .venv
 
 Também é possível disponibilizar a chave pela variável de ambiente `CAPMONSTER_API_KEY`.
 A consulta de saldo é independente da consulta fiscal e continua disponível no modo Web Service.
+
+### Demonstração local do hektCaptcha
+
+Em **Configurações**, a opção **Extensão hektCaptcha → Executar demonstração local**
+localiza a extensão instalada no Google Chrome e verifica o manifesto, o service worker
+e o popup em uma sessão temporária do Chromium do Playwright. Em seguida, abre uma
+página de demonstração servida localmente com a [chave pública de testes do hCaptcha](https://docs.hcaptcha.com/#integration-testing-test-keys).
+Essa chave de teste fornece uma confirmação sem desafio de imagens. O perfil é excluído
+ao terminar e a demonstração é independente das consultas de notas fiscais.
+
+Para disponibilizar o Chromium no ambiente de desenvolvimento, execute
+`.\.venv\Scripts\python -m playwright install chromium --no-shell`.
+Cada usuário deve instalar a extensão em seu próprio Chrome.
 
 ## Metodologia
 
@@ -92,18 +121,55 @@ as 43 primeiras posições; resto 0 ou 1 resulta em dígito 0, senão `11 - rest
 código ASCII menos 48. São conferidos também a UF, o mês e o modelo. Chave reprovada recebe
 `CHAVE INVÁLIDA` e não é enviada à SEFAZ. Número e CNPJ são extraídos da própria chave.
 
-### 3. Consulta assistida pelo portal (Playwright)
+### 3. Consulta pelo portal
 
-- Abre o Edge ou o Chrome em janela visível, com perfil separado do navegador pessoal.
-- Preenche a chave; **a pessoa resolve o captcha**; o programa aciona "Continuar".
+**Navegador habitual (padrão)**
+
+O validador abre uma janela normal do Chrome ou, na ausência dele, do Edge. Usa a acessibilidade
+do Windows (UI Automation) na nova janela, somente no domínio da NF-e. Não exige
+extensão ou depuração remota. A pessoa resolve o captcha de cada nota. O envio depende
+de o navegador informar que a caixa está marcada. O programa verifica os 44 dígitos antes
+do envio e exige a chave correspondente para reconhecer a situação da nota.
+Se a janela for fechada ou o prazo acabar, a consulta fica pendente para retomada.
+
+**Copiar e colar manualmente (requer Chrome)**
+
+O Windows abre o portal no Chrome com o perfil que o próprio navegador selecionar.
+O programa copia cada chave para a área de transferência, uma por vez, e só lê a
+resposta ao clicar em **Colar resultado** ou pressionar **Ctrl+V** no painel. A chave e a situação precisam aparecer
+no texto. Se houver falha no captcha ou a resposta for de outra nota, a fila aguarda.
+Use **Abrir portal no Chrome** para reabrir o formulário se fechar a aba.
+
+**Janela separada (assistido)**
+
+- Abre o Google Chrome instalado em uma janela com perfil próprio. Se o Chrome falhar ao abrir, tenta o Edge.
+- Preenche a chave. A pessoa resolve o captcha. O programa clica em **Continuar** uma vez,
+  lê o resultado e abre o formulário para a próxima chave.
 - O resultado só é aceito se a própria chave consultada aparecer na página.
 - Extrai situação, evento de cancelamento, protocolo, data de emissão e valor total.
 - Página não reconhecida vira `ERRO NA CONSULTA` e é salva em `dados\diagnosticos`.
   Nenhum status é presumido.
 - Uma consulta por vez. A espera pelo captcha tem limite (10 minutos por padrão).
 
-O leitor foi escrito sem acesso à página real de resultado, que só aparece após o captcha.
-Se for preciso ajustá-lo, veja a função `interpretar` em `validador/portal.py`.
+**Como ler o resultado no painel e no Excel**
+
+A consulta por chave verifica a situação da NF-e no portal. A validade de um arquivo
+XML exige uma verificação do próprio arquivo. O portal pode mostrar a autorização
+na tabela **Eventos e Serviços**. O leitor confere a chave e o protocolo de 15 dígitos
+do evento **Autorização de Uso**. Um cancelamento homologado posterior prevalece.
+
+| Resposta ou verificação | Status | Situação SEFAZ |
+|---|---|---|
+| Autorização de uso confirmada no resumo | VÁLIDA | AUTORIZADA |
+| Cancelamento confirmado no portal | CANCELADA | CANCELADA |
+| Portal indica que a NF-e não consta na base | NÃO LOCALIZADA | NÃO LOCALIZADA |
+| Formato ou dígito inválido na importação | CHAVE INVÁLIDA | NÃO CONSULTADA |
+| Chave recusada pelo portal como inválida | CHAVE INVÁLIDA | CHAVE INVÁLIDA |
+| Falha de leitura da página | ERRO NA CONSULTA | NÃO CONFIRMADA |
+
+**Reprocessar erros** repete apenas as consultas que falharam. A coluna **Motivo**
+detalha o resultado. A consulta com certificado apresenta o código e a mensagem
+da SEFAZ quando disponíveis.
 
 ### 4. Web Service NFeConsultaProtocolo 4.00
 
@@ -166,14 +232,16 @@ AUTORIZAÇÃO, DATA DE EMISSÃO, CNPJ EMITENTE, VALOR TOTAL, DATA E HORA DA CONS
 - **API Consulta NF-e do Serpro:** serviço oficial e pago, por consulta, contratado com e-CNPJ.
 - **Distribuição de DF-e:** para quem é parte na nota, com certificado A1 e limite de consultas.
 
-## Testes realizados
+## Testes realizados na v1.1.0
 
-- 19 testes automatizados (`pytest`): dígito verificador, importação e exportação, preservação
-  da planilha original, códigos do Web Service, certificado PFX, DPAPI, leitura de página,
-  pausa, cancelamento, novas tentativas e o fluxo do Playwright numa página local simulada.
-- Teste da interface com um consultor falso, numa pasta temporária.
-- Executável conferido com `ValidadorNFe.exe --autoteste` (lê a planilha e abre o Edge,
-  sem consultar) e por abertura e fechamento da janela.
+- 30 testes passaram. A suíte verifica importação, exportação, cálculo do dígito,
+  mensagens do portal, eventos, cancelamento, divergência de chave, fila, preferências
+  e escolha do navegador com registro simulado.
+- A leitura do resumo segue o formato observado em uma consulta real. O teste usa
+  uma chave sintética. A conferência do lote de produção após a correção está pendente.
+- O autoteste da distribuição verifica a criação do cliente de acessibilidade,
+  lê um resumo fictício e abre uma página em branco no navegador instalado.
+  A verificação do ZIP ocorre em pasta temporária, sem acesso ao lote real.
 
 ## Estrutura
 

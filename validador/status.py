@@ -21,6 +21,19 @@ CORES = {
 }
 
 
+def situacao_exibida(nota: dict) -> str:
+    """Preserva a resposta real e identifica consultas sem confirmação fiscal."""
+    if nota.get("situacao"):
+        return nota["situacao"]
+    if nota["status"] == CHAVE_INVALIDA:
+        return "CHAVE INVÁLIDA" if nota.get("consultado_em") else "NÃO CONSULTADA"
+    if nota["status"] == ERRO:
+        return "NÃO CONFIRMADA"
+    if nota["status"] == NAO_LOCALIZADA:
+        return NAO_LOCALIZADA
+    return ""
+
+
 @dataclass
 class Resultado:
     status: str

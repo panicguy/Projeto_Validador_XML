@@ -12,3 +12,17 @@ build/
 *.exe
 __pycache__/
 .pytest_cache/
+*.zip
+*.zip.sha256
+*.db
+*.db-*
+*.sqlite*
+*.key
+*.cer
+*.crt
+*.xml
+*.xls
+.env
+.env.*
+!.env.example
+dist/

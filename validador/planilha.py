@@ -62,6 +62,7 @@ def exportar(linhas: list[dict], destino, origem="") -> Path:
     fundos = {s: PatternFill("solid", fgColor=cor) for s, cor in status.CORES.items()}
     for n, linha in enumerate(linhas, start=2):
         valores = [linha.get(campo) for _, campo, _ in COLUNAS]
+        valores[2] = status.situacao_exibida(linha)
         if linha.get("duplicada"):
             valores[3] = f"[Chave repetida na planilha] {valores[3] or ''}".strip()
         for col, valor in enumerate(valores, start=1):

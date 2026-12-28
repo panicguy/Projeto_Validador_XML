@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from openpyxl import Workbook, load_workbook
 
-from validador import capmonster, chaves, config, planilha, portal, sefaz_ws, status
+from validador import capmonster, chaves, config, hekt_demo, planilha, portal, sefaz_ws, status
 from validador.banco import Banco
 from validador.motor import Motor
 from validador.status import Resultado
@@ -60,6 +60,31 @@ def test_capmonster_saldo(monkeypatch, resposta, esperado):
             capmonster.consultar_saldo("chave-de-teste")
 
 
+def test_localizar_hektcaptcha(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    raiz = tmp_path / "Google" / "Chrome" / "User Data" / "Default" / "Extensions" / hekt_demo.EXTENSAO_ID
+    with pytest.raises(hekt_demo.ErroDemoHekt):
+        hekt_demo.encontrar_extensao()
+    for versao in ("0.3.2", "0.10.0"):
+        pasta = raiz / f"{versao}_0"
+        pasta.mkdir(parents=True)
+        (pasta / "manifest.json").write_text(json.dumps({
+            "name": hekt_demo.EXTENSAO_NOME, "version": versao, "manifest_version": 3,
+        }), encoding="utf-8")
+    assert hekt_demo.encontrar_extensao() == (raiz / "0.10.0_0", "0.10.0")
+
+
+def test_chromium_demo_executavel_empacotado(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    navegador = tmp_path / "ms-playwright" / "chromium-1260" / "chrome-win64" / "chrome.exe"
+    navegador.parent.mkdir(parents=True)
+    navegador.touch()
+    esperado = tmp_path / "_MEI" / ".local-browsers" / "chromium-1260" / "chrome-win64" / "chrome.exe"
+    assert hekt_demo.localizar_chromium(str(esperado)) == navegador
+
+
 def test_importar_exportar(tmp_path):
     origem = tmp_path / "e.xlsx"
     wb = Workbook()
@@ -82,6 +107,7 @@ def test_importar_exportar(tmp_path):
     assert ws["A2"].fill.fgColor.rgb.endswith("C6EFCE")
     assert "repetida" in ws["D3"].value
     assert ws["B4"].value == status.CHAVE_INVALIDA
+    assert ws["C4"].value == "NÃO CONSULTADA"
     assert [c.value for c in ws[1]][-1] == "TENTATIVAS"
     assert origem.read_bytes() == antes
     with pytest.raises(ValueError):
@@ -149,6 +175,77 @@ def pagina_resultado(c, situacao="AUTORIZADA", evento=""):
     return (f"Chave de Acesso\n{grupos}\nData de Emissão\n05/11/2026 10:00:00-03:00\n"
             f"Valor Total da Nota Fiscal\n1.234,56\nSituação Atual: {situacao} (Ambiente de produção)\n"
             f"Eventos da NF-e\tProtocolo\n{evento}Autorização de Uso (Cód.: 110100)\t135260000000001\n")
+
+
+def test_navegador_em_maquina_nova(monkeypatch, tmp_path):
+    import winreg
+    from contextlib import nullcontext
+
+    def registro(raiz, subchave):
+        return nullcontext(tmp_path / subchave.split(chr(92))[-1])
+
+    monkeypatch.setattr(winreg, "OpenKey", registro)
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda caminho, nome: (str(caminho), 1))
+    (tmp_path / "msedge.exe").touch()
+    assert config.navegador_portal() == "msedge.exe"
+    (tmp_path / "chrome.exe").touch()
+    assert config.navegador_portal() == "chrome.exe"
+
+
+def test_escopo_do_chrome_habitual():
+    from validador.chrome_habitual import _portal_oficial
+    assert _portal_oficial(portal.URL)
+    assert _portal_oficial("https://nfe.fazenda.gov.br/portal/consultaResumo.aspx")
+    assert not _portal_oficial("https://nfe.fazenda.gov.br.exemplo.com/portal/")
+    assert not _portal_oficial("https://exemplo.com/portal/consultaResumo.aspx")
+    assert not _portal_oficial("http://www.nfe.fazenda.gov.br/portal/")
+
+
+def test_consulta_manual(monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(portal.os, "startfile", lambda nome, **kw: chamadas.append((nome, kw)))
+    portal.abrir_chrome()
+    assert chamadas == [("chrome.exe", {"arguments": portal.URL})]
+
+    def solicitar(consulta):
+        assert not consulta.receber("Falha na validação do Captcha.")
+        assert not consulta.receber(pagina_resultado(chave(2)))
+        assert consulta.receber(pagina_resultado(chave()))
+
+    manual = portal.ConsultaManual(lambda: False, solicitar)
+    assert manual.consultar(chave()).status == status.VALIDA
+    assert not manual.primeira
+
+
+def test_consulta_resumo_com_eventos():
+    c = chave()
+    grupos = [0, 2, 6, 20, 22, 25, 34, 43, 44]
+    formatada = "-".join(c[a:b] for a, b in zip(grupos, grupos[1:]))
+    resumo = ("NF-e Autorizadas\nDados da NFe\nChave de acesso " + formatada +
+              "\nData/Hora da emissão\n05/11/2026 00:00:00-03:00\nValor total\n1.234,560\n"
+              "Eventos e Serviços\nEvento\nProtocolo\nData autorização\nData Inclusão AN\n")
+    evento = "Autorização de Uso\n135260000000001\n05/11/2026 às 12:34:56-03:00\n"
+    r = portal.interpretar(resumo + evento, c)
+    assert (r.status, r.situacao, r.protocolo) == (status.VALIDA, "AUTORIZADA", "135260000000001")
+    assert r.data_emissao == "05/11/2026" and r.valor == 1234.56
+    assert portal.interpretar(resumo + evento, chave(2)) is None
+    assert portal.interpretar(resumo, c) is None
+    assert portal.interpretar(resumo + "Autorização de Uso\n123", c) is None
+    assert portal.interpretar(resumo + evento + "Cancelamento\n135260000000002", c).status == status.CANCELADA
+    assert portal.interpretar(resumo + evento + "Cancelamento rejeitado", c).status == status.VALIDA
+    assert portal.erro_de_leitura(resumo, c).situacao == "NÃO CONFIRMADA"
+
+
+def test_avisos_sem_resultado():
+    for aviso in ("NF-e não encontrada", "NF-e não consta na base de dados",
+                  "Não foi localizada a NF-e para a chave informada."):
+        r = portal.mensagem_de_erro(aviso)
+        assert r.status == r.situacao == status.NAO_LOCALIZADA
+    for aviso in ("Chave de acesso inválida", "Dígito verificador inválido"):
+        r = portal.mensagem_de_erro(aviso)
+        assert r.status == r.situacao == status.CHAVE_INVALIDA
+    assert portal.mensagem_de_erro("Confira o dígito verificador antes do envio") is None
+    assert portal.mensagem_de_erro("Falha ao validar o Captcha") is None
 
 
 def test_leitura_do_portal():
@@ -228,20 +325,47 @@ def test_motor_pausa_e_cancela(tmp_path):
 
 
 def test_navegador_com_portal_simulado(tmp_path):
-    """Exercita o fluxo do Playwright numa página local (o 'captcha' se preenche sozinho)."""
-    c = chave()
-    corpo = pagina_resultado(c).replace("\n", "<br>")
-    (tmp_path / "res.html").write_text(f"<meta charset=utf-8>{corpo}", encoding="utf-8")
-    (tmp_path / "form.html").write_text(
-        "<meta charset=utf-8><p>Observações: NF-e inexistente é informada aqui</p>"
-        '<form action="res.html"><input id="ctl00_ContentPlaceHolder1_txtChaveAcessoResumo">'
-        '<textarea name="h-captcha-response"></textarea>'
-        '<input type="submit" id="ctl00_ContentPlaceHolder1_btnConsultarHCaptcha"></form>'
-        "<script>setTimeout(()=>document.querySelector('textarea').value='x',800)</script>",
-        encoding="utf-8")
-    consultor = portal.ConsultorPortal(tmp_path / "perfil", tmp_path / "diag", 1,
-                                       url=(tmp_path / "form.html").as_uri(), headless=True)
+    """A fila recupera a página inicial, espera a pessoa e avança para a outra chave."""
+    lista = [chave(), chave(2)]
+    inicial = tmp_path / "inicio.html"
+    inicial.write_text(
+        '<meta charset=utf-8>Página Principal<a href="consultaRecaptcha.aspx?tipoConsulta=resumo">'
+        'Consultar NF-e</a>', encoding="utf-8")
+    formulario = """
+        <meta charset=utf-8><p>Observações: NF-e inexistente é informada aqui</p>
+        <form onsubmit="event.preventDefault(); enviar()">
+        <input id="ctl00_ContentPlaceHolder1_txtChaveAcessoResumo">
+        <textarea name="h-captcha-response"></textarea>
+        <input type="submit" value="Continuar"></form>
+        <script>
+        function enviar() {
+            const chave = document.querySelector('input').value;
+            if (!document.querySelector('textarea').value) {
+                document.body.innerText = 'Envio antecipado';
+                return;
+            }
+            document.body.innerText = chave + ' Situação Atual: ' +
+                (chave === 'PRIMEIRA' ? 'AUTORIZADA' : 'CANCELADA');
+        }
+        setTimeout(() => document.querySelector('textarea').value='ok', 800);
+        </script>"""
+    esperas, envios = [], []
+    def criar(cancelado):
+        consultor = portal.ConsultorPortal(tmp_path / "perfil", tmp_path / "diag", 0.15,
+                                           cancelado, esperas.append, inicial.as_uri(), True, envios.append)
+        consultor._abrir()
+        consultor._pagina.route("**/consultaRecaptcha.aspx*", lambda rota: rota.fulfill(
+            content_type="text/html", body=formulario.replace("PRIMEIRA", lista[0])))
+        return consultor
+
+    banco = Banco(tmp_path / "fila.db")
     try:
-        assert consultor.consultar(c).status == status.VALIDA
+        lote = banco.importar("teste.xlsx", "simulado", lista)
+        motor = Motor(banco, criar, lista, intervalo=0, tentativas=1)
+        motor.iniciar()
+        motor.aguardar(35)
+        assert not motor.rodando and not motor.motivo_parada, motor.motivo_parada
+        assert esperas == envios == lista
+        assert [linha["status"] for linha in banco.linhas(lote)] == [status.VALIDA, status.CANCELADA]
     finally:
-        consultor.fechar()
+        banco.fechar()

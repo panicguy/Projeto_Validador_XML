@@ -7,6 +7,9 @@ if (-not (Test-Path .venv)) {
 }
 .\.venv\Scripts\python -m pytest -q tests
 if ($LASTEXITCODE) { throw 'Testes falharam' }
+.\.venv\Scripts\python -c "from comtypes import client; client.GetModule('UIAutomationCore.dll')"
+if ($LASTEXITCODE) { throw 'Falha ao carregar a acessibilidade do Windows' }
 .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --windowed --name ValidadorNFe `
-    --collect-all playwright --hidden-import validador.sefaz_ws --hidden-import validador.portal `
+    --hidden-import comtypes.gen.UIAutomationClient --collect-all playwright --hidden-import validador.sefaz_ws --hidden-import validador.portal `
     --distpath . --workpath build --specpath build main.py
+if ($LASTEXITCODE) { throw 'Falha no PyInstaller' }

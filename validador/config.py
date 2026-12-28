@@ -8,6 +8,22 @@ from ctypes import wintypes
 from pathlib import Path
 
 
+def navegador_portal() -> str:
+    """Prefere Chrome. Windows novo com apenas o Edge usa o navegador do sistema."""
+    import winreg
+    for nome in ("chrome.exe", "msedge.exe"):
+        for raiz in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                registro = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{nome}"
+                with winreg.OpenKey(raiz, registro) as entrada:
+                    caminho = Path(winreg.QueryValueEx(entrada, "")[0].strip('"'))
+                    if caminho.is_file() and caminho.name.lower() == nome:
+                        return nome
+            except OSError:
+                continue
+    return "chrome.exe"
+
+
 def pasta_base() -> Path:
     if os.environ.get("VALIDADOR_BASE"):
         return Path(os.environ["VALIDADOR_BASE"])
@@ -23,7 +39,7 @@ def pasta_dados() -> Path:
 
 
 PADRAO = {
-    "modo": "portal",            # portal | webservice
+    "modo": "portal",            # portal | manual | assistido | webservice
     "certificado": "",
     "senha_certificado": "",     # cifrada com DPAPI
     "capmonster_api_key": "",     # cifrada com DPAPI
