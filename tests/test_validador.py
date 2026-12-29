@@ -1,7 +1,7 @@
 import datetime
 import threading
 import time
-from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from openpyxl import Workbook, load_workbook
 
-from validador import capmonster, chaves, config, hekt_demo, planilha, portal, sefaz_ws, status
+from validador import nonecap, chaves, config, hekt_demo, planilha, portal, sefaz_ws, status
 from validador.banco import Banco
 from validador.motor import Motor
 from validador.status import Resultado
@@ -32,32 +32,61 @@ def test_digito_verificador():
     assert chaves.dados_da_chave(chave(123))["numero"] == "123"
 
 
-@pytest.mark.parametrize("resposta, esperado", [
-    ({"errorId": 0, "balance": "1.2345"}, Decimal("1.2345")),
-    ({"errorId": 0, "balance": 0}, Decimal("0")),
-    ({"errorId": 1, "errorCode": "ERROR_KEY_DOES_NOT_EXIST"}, "rejeitada"),
-    ({"errorId": 0, "balance": "NaN"}, "inválida"),
-])
-def test_capmonster_saldo(monkeypatch, resposta, esperado):
-    def post(url, **kwargs):
-        assert url == "https://api.capmonster.cloud/getBalance"
-        assert kwargs["json"] == {"clientKey": "chave-de-teste"}
-        assert kwargs["allow_redirects"] is False
+@pytest.mark.parametrize("saldo", [0, 1, 4827])
+def test_nonecap_saldo(monkeypatch, saldo):
+    def get(url, **kwargs):
+        assert url == "https://api.nonecap.com/v1/me"
+        assert kwargs["headers"]["Authorization"] == "Bearer chave-ficticia"
+        assert kwargs["allow_redirects"] is False and kwargs["timeout"] == (5, 15)
+        return SimpleNamespace(status_code=200, json=lambda: {"object": "account", "credits_balance": saldo})
 
-        class Resposta:
-            status_code = 200
+    monkeypatch.setattr(nonecap.requests, "get", get)
+    assert nonecap.consultar_saldo(" chave-ficticia ") == saldo
 
-            def json(self):
-                return resposta
 
-        return Resposta()
+@pytest.mark.parametrize("saldo", [None, -1, True, "123", 1.2])
+def test_nonecap_recusa_saldo_invalido(monkeypatch, saldo):
+    resposta = SimpleNamespace(status_code=200, json=lambda: {"object": "account", "credits_balance": saldo})
+    monkeypatch.setattr(nonecap.requests, "get", lambda *a, **kw: resposta)
+    with pytest.raises(nonecap.ErroNoneCap, match="inválida"):
+        nonecap.consultar_saldo("chave-ficticia")
 
-    monkeypatch.setattr(capmonster.requests, "post", post)
-    if isinstance(esperado, Decimal):
-        assert capmonster.consultar_saldo("chave-de-teste") == esperado
-    else:
-        with pytest.raises(capmonster.ErroCapMonster, match=esperado):
-            capmonster.consultar_saldo("chave-de-teste")
+
+@pytest.mark.parametrize("codigo", [302, 401, 403, 429, 503])
+def test_nonecap_falhas_nao_exibem_segredo(monkeypatch, codigo):
+    def responder(*a, **kw):
+        return SimpleNamespace(status_code=codigo, text="chave-ficticia")
+
+    monkeypatch.setattr(nonecap.requests, "get", responder)
+    with pytest.raises(nonecap.ErroNoneCap) as erro:
+        nonecap.consultar_saldo("chave-ficticia")
+    assert "chave-ficticia" not in str(erro.value)
+
+
+def test_nonecap_falhas_de_rede_e_json(monkeypatch):
+    def falha(*a, **kw):
+        raise nonecap.requests.Timeout("chave-ficticia")
+
+    monkeypatch.setattr(nonecap.requests, "get", falha)
+    with pytest.raises(nonecap.ErroNoneCap, match="conectar") as exc:
+        nonecap.consultar_saldo("chave-ficticia")
+    assert "chave-ficticia" not in str(exc.value)
+
+    def invalido():
+        raise ValueError("resposta não JSON")
+
+    monkeypatch.setattr(nonecap.requests, "get", lambda *a, **kw: SimpleNamespace(status_code=200, json=invalido))
+    with pytest.raises(nonecap.ErroNoneCap, match="inválida"):
+        nonecap.consultar_saldo("chave-ficticia")
+
+
+def test_nonecap_sem_reaproveitar_chave_anterior(monkeypatch, tmp_path):
+    monkeypatch.setenv("VALIDADOR_BASE", str(tmp_path))
+    config.salvar({"capmonster_api_key": "anterior", "intervalo": 4})
+    cfg = config.carregar()
+    assert cfg["nonecap_api_key"] == "" and cfg["intervalo"] == 4
+    with pytest.raises(nonecap.ErroNoneCap, match="somente a chave"):
+        nonecap.consultar_saldo("Bearer chave-ficticia")
 
 
 def test_localizar_hektcaptcha(tmp_path, monkeypatch):

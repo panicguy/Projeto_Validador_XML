@@ -5,6 +5,7 @@ import re
 import threading
 import time
 import unicodedata
+from urllib.parse import urlsplit
 
 from . import status
 from .status import Resultado
@@ -27,13 +28,60 @@ def _sem_acento(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", t) if not unicodedata.combining(c)).upper()
 
 
-def interpretar(texto: str, chave: str) -> Resultado | None:
+def _portal_oficial(url):
+    endereco = urlsplit(url)
+    return (endereco.scheme == "https" and endereco.hostname in
+            {"www.nfe.fazenda.gov.br", "nfe.fazenda.gov.br"}
+            and endereco.path.lower().startswith("/portal/"))
+
+
+AVISO_CANCELADA = "Nota fiscal eletrônica cancelada pelo emitente."
+
+
+class PrazoImagens:
+    """Uma única tentativa de fechar por abertura, independente do prazo da consulta."""
+    def __init__(self):
+        self.inicio = None
+        self.tentou = False
+
+    def venceu(self, aberta):
+        if not aberta:
+            self.inicio = None
+            self.tentou = False
+            return False
+        if self.inicio is None:
+            self.inicio = time.monotonic()
+        if self.tentou or time.monotonic() - self.inicio < 10:
+            return False
+        self.tentou = True
+        return True
+
+
+def aviso_cancelamento(mensagem: str) -> bool:
+    """Reconhece apenas a mensagem conclusiva, sem aceitar negativas ou instruções."""
+    normal = " ".join(_sem_acento(mensagem).split()).rstrip(".")
+    return normal in {"NOTA FISCAL ELETRONICA CANCELADA PELO EMITENTE",
+                      "NF-E CANCELADA PELO EMITENTE"}
+
+
+def interpretar(texto: str, chave: str, aviso: str = "") -> Resultado | None:
     """Lê o texto da página de resultado. None = não reconhecido.
     Só há resultado positivo se a própria chave consultada aparecer na página."""
     plano = _sem_acento(texto).replace("\ufffc", " ").replace("\u200b", "")
-    if chave not in re.sub(r"[\s.\-/]", "", plano):
+    if len(chave) != 44 or chave not in re.sub(r"[\s.\-/]", "", plano):
         return None
 
+    # Um alerta não identifica a nota. Só o associamos após conferir a chave acima.
+    # A consulta completa pode mostrar "Situação Atual: CANCELADA" sem a faixa.
+    # O nome do evento inclui o órgão autor, além de duas colunas de data.
+    emitente = aviso_cancelamento(aviso) or any(
+        aviso_cancelamento(linha) for linha in plano.splitlines() if "CANCELADA PELO" in linha)
+    # Em consultaResumo.aspx o texto da faixa não inclui "pelo emitente".
+    # Ela pode ser a única evidência disponível enquanto o OK está aberto.
+    faixa_cancelada = re.search(
+        r"(?:^|[\r\n\t]|DOWNLOAD DO DOCUMENTO\*?\s+)"
+        r"\s*NOTA FISCAL ELETRONICA CANCELADA[.!]?(?=\s*(?:$|[\r\n\t]|DADOS (?:GERAIS|DA NF-?E)\b))",
+        plano, re.M)
     situacao = re.search(r"SITUACAO(?:\s+(?:ATUAL|DA NF-?E))?\s*:?\s*"
                          r"(AUTORIZAD[AO]|CANCELAD[AO]|DENEGAD[AO]|INUTILIZAD[AO])\b", plano)
     # Na consulta resumida a situação é indicada pela tabela de eventos.
@@ -44,25 +92,33 @@ def interpretar(texto: str, chave: str) -> Resultado | None:
                           r"(?=\s*(?:\(|\t|$|\d))", eventos or plano, re.M)
     protocolo = re.search(r"\bAUTORIZACAO\s+DE\s+USO(?:\s+DA\s+NF-?E)?"
                           r"(?:\s*\([^)]{1,60}\))?\s*:?\s*(\d{15})(?!\d)", eventos or plano)
-    if situacao:
+    # O resumo também lista a autorização histórica da nota já cancelada.
+    # Exigir o protocolo na linha do evento evita aceitar uma solicitação recusada.
+    evento_emitente = secao and re.search(
+        r"(?:^|[\r\n\t])\s*CANCELAMENTO\s+PELO\s+EMITENTE(?:\s*\([^)]{1,60}\))?"
+        r"\s*:?\s*\d{15}(?!\d)", eventos)
+    evento_confirmado = cancelada and (secao or situacao or "USO DENEGADO" in plano)
+    if emitente or faixa_cancelada or evento_emitente or evento_confirmado:
+        st, palavra = status.CANCELADA, "CANCELADA"
+    elif situacao:
         palavra = situacao.group(1)
         st = {"AUT": status.VALIDA, "CAN": status.CANCELADA, "DEN": status.DENEGADA,
               "INU": status.INVALIDA}[palavra[:3]]
     elif "USO DENEGADO" in plano:
         st, palavra = status.DENEGADA, "USO DENEGADO"
-    elif cancelada and secao:
-        st, palavra = status.CANCELADA, "CANCELADA"
     elif protocolo and secao:
         st, palavra = status.VALIDA, "AUTORIZADA"
     else:
         return None
-    if cancelada:
-        st, palavra = status.CANCELADA, "CANCELADA"
 
     emissao = re.search(r"DATA(?:/HORA)? (?:DE|DA) EMISSAO\s*:?\s*(\d{2}/\d{2}/\d{4})", plano)
     valor = re.search(r"VALOR TOTAL(?: DA NOTA(?: FISCAL)?(?: ELETRONICA)?)?\s*:?\s*(?:R\$)?\s*([\d.]+,\d{2,4})(?!\d)", plano)
     motivo = "Consulta no Portal Nacional da NF-e"
-    if st == status.VALIDA and protocolo:
+    if emitente or evento_emitente:
+        motivo = AVISO_CANCELADA
+    elif faixa_cancelada:
+        motivo = "Nota fiscal eletrônica cancelada conforme a faixa da consulta resumida."
+    elif st == status.VALIDA and protocolo:
         motivo = "Autorização de Uso com protocolo no portal"
     return Resultado(
         st, situacao=palavra, motivo=motivo,
@@ -145,6 +201,7 @@ class ConsultorPortal:
         self.interrompido, self.aguardando = interrompido, aguardando
         self.enviando = enviando
         self.url, self.headless = url, headless
+        self._aviso = ""
         self._pw = self._ctx = self._pagina = None
 
     def _abrir(self):
@@ -166,6 +223,16 @@ class ConsultorPortal:
             raise Interrompido(f"Não foi possível abrir o Edge ou o Chrome: {str(erro)[:200]}")
         self._pagina = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         self._pagina.on("framenavigated", self._navegou)
+        self._pagina.on("dialog", self._dialogo)
+
+    def _dialogo(self, dialogo):
+        # Com um ouvinte, o Playwright exige que cada diálogo seja tratado.
+        if (dialogo.type == "alert" and aviso_cancelamento(dialogo.message)
+                and _portal_oficial(self._pagina.url)):
+            self._aviso = AVISO_CANCELADA
+            dialogo.accept()
+        else:
+            dialogo.dismiss()
 
     def _navegou(self, frame):
         if frame == self._pagina.main_frame:
@@ -174,6 +241,7 @@ class ConsultorPortal:
     def _formulario(self, chave):
         pagina = self._pagina
         self._enviado = False
+        self._imagens = PrazoImagens()
         if not pagina.locator(CAMPO).count():
             # O portal pode redirecionar a sessão para a página inicial.
             link = pagina.locator(LINK_CONSULTA).first
@@ -188,6 +256,7 @@ class ConsultorPortal:
     def consultar(self, chave: str) -> Resultado:
         if self._ctx is None:
             self._abrir()
+        self._aviso = ""
         pagina = self._pagina
         try:
             pagina.goto(self.url, wait_until="domcontentloaded", timeout=60000)
@@ -218,7 +287,7 @@ class ConsultorPortal:
             except Exception:  # noqa: BLE001 - página navegando
                 continue
             novas = "\n".join(l for l in texto.splitlines() if l.strip() and l not in base)
-            resultado = interpretar(texto, chave) or mensagem_de_erro(novas)
+            resultado = interpretar(texto, chave, self._aviso) or mensagem_de_erro(novas)
             if resultado:
                 return resultado
             if no_formulario:
@@ -231,7 +300,7 @@ class ConsultorPortal:
                     if pagina.locator(CAMPO).count():
                         raise
                 continue
-            if not recuperou and "Página Principal" in texto and pagina.locator(LINK_CONSULTA).count():
+            if not self._aviso and not recuperou and "Página Principal" in texto and pagina.locator(LINK_CONSULTA).count():
                 recuperou = True
                 base = self._formulario(chave)
                 desde = None
@@ -248,6 +317,7 @@ class ConsultorPortal:
         if not valor:
             pagina.fill(CAMPO, chave, timeout=1000)
             self._enviado = False
+            self._imagens = PrazoImagens()
             self.aguardando(chave)
             return
         if self._enviado or re.sub(r"\D", "", valor) != chave:
@@ -255,13 +325,45 @@ class ConsultorPortal:
         # A pessoa resolve o desafio. Verificamos somente se o formulário está pronto.
         confirmado = pagina.locator('[name="h-captcha-response"]').evaluate_all(
             "campos => campos.some(campo => Boolean(campo.value.trim()))")
-        if not confirmado or self.interrompido():
+        if self.interrompido():
+            return
+        if not confirmado:
+            if _portal_oficial(pagina.url):
+                self._acompanhar_imagens(chave)
             return
         botao = pagina.locator(CONTINUAR).first
         if botao.is_visible() and botao.is_enabled():
             self._enviado = True
             self.enviando(chave)
             botao.click(timeout=5000)
+
+    def _imagens_visiveis(self):
+        # Examina apenas a moldura externa. O iframe da caixa de seleção fica
+        # visível durante toda a consulta e não deve iniciar a contagem.
+        return self._pagina.locator('iframe[title*="hcaptcha" i]:visible').evaluate_all(
+            """frames => frames.some(f => {
+                const r = f.getBoundingClientRect();
+                return /challenge|desafio|^hcaptcha$/i.test(f.title) && !/checkbox|caixa de sele/i.test(f.title) &&
+                    r.width > 200 && r.height > 200 && r.right > 0 && r.bottom > 0 &&
+                    r.left < innerWidth && r.top < innerHeight && getComputedStyle(f).opacity !== '0';
+            })""")
+
+    def _acompanhar_imagens(self, chave):
+        if not self._imagens.venceu(self._imagens_visiveis()) or self.interrompido():
+            return
+        from playwright.sync_api import TimeoutError as TempoEsgotado
+        pagina = self._pagina
+        rotulo = pagina.get_by_text(re.compile(r"^\s*Chave de acesso da NF-?e\s*:?\s*$", re.I)).first
+        pronto = pagina.evaluate("""([campo, chave]) => document.hasFocus() &&
+            document.querySelector(campo)?.value === chave &&
+            !document.querySelector('[name="h-captcha-response"]')?.value""", [CAMPO, chave])
+        if (pronto and _portal_oficial(pagina.url) and rotulo.is_visible()
+                and rotulo.evaluate("e => !e.closest('a,button,input,[role=button]')")
+                and self._imagens_visiveis() and not self.interrompido()):
+            try:
+                rotulo.click(timeout=500)
+            except TempoEsgotado:
+                pass  # O texto pode estar coberto. Nunca forçar um clique.
 
     def _nao_reconhecido(self, chave, texto):
         self.diagnosticos.mkdir(parents=True, exist_ok=True)

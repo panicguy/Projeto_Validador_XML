@@ -3,6 +3,7 @@ Lê a planilha, valida as chaves e abre o navegador numa página em branco."""
 import json
 import ssl
 import tempfile
+from pathlib import Path
 
 from . import chaves, config, planilha
 
@@ -29,6 +30,44 @@ def executar() -> int:
         if not resultado or resultado.status != status.VALIDA:
             raise ValueError("Falha de leitura do resumo simulado")
         rel["resumo"] = resultado.situacao
+        cancelada = interpretar("NOTA FISCAL ELETRÔNICA CANCELADA\nDados Gerais\n" + resposta, chave)
+        if not cancelada or cancelada.status != status.CANCELADA:
+            raise ValueError("Cancelamento não reconhecido na consulta resumida.")
+        rel["cancelamento_resumo"] = cancelada.situacao
+        detalhes = (resposta + "\nSituação Atual: CANCELADA (Ambiente de autorização: produção)"
+                    "\nCancelamento pelo emitente (Órgão Autor: SP)\n135260000000002")
+        fiscal = interpretar(detalhes, chave)
+        if not fiscal or fiscal.status != status.CANCELADA or interpretar(detalhes, "1" * 44):
+            raise ValueError("Falha ao conferir cancelamento e chave depois do aviso.")
+        rel["cancelamento_detalhado"] = fiscal.situacao
+        from .scripts import Execucao
+        import time
+        teste = Execucao("print(len(notas))", [{"status": status.VALIDA}])
+        try:
+            while (retorno := teste.consultar()) is None:
+                time.sleep(0.05)
+            if retorno != (True, "1"):
+                raise RuntimeError("Falha no processamento local de scripts: " + retorno[1])
+            rel["scripts_python"] = True
+        finally:
+            teste.fechar()
+        from .programas import argumentos_python, python_portatil
+        import sys
+        if getattr(sys, "frozen", False):
+            from PySide6.QtCore import QProcess
+            with tempfile.TemporaryDirectory() as tmp:
+                pasta = Path(tmp)
+                exemplo = pasta / "programa teste.py"
+                (pasta / "calculo.py").write_text("def dobro(x): return x * 2", encoding="utf8")
+                exemplo.write_text("import calculo, sys; print(calculo.dobro(int(sys.argv[1])))", encoding="utf8")
+                python = python_portatil()
+                filho = QProcess()
+                filho.setWorkingDirectory(tmp)
+                filho.start(str(python), argumentos_python(python, exemplo, "21"))
+                if not filho.waitForFinished(30000) or filho.exitCode() or bytes(filho.readAllStandardOutput()).strip() != b"42":
+                    raise RuntimeError("Falha no interpretador incorporado: " + filho.errorString()
+                                       + bytes(filho.readAllStandardError()).decode("utf-8", "replace")[:300])
+                rel["python_portatil"] = True
         from playwright.sync_api import sync_playwright
         with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             canal = config.navegador_portal().removesuffix(".exe")

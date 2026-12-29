@@ -31,12 +31,14 @@ def gerar(origem: Path):
         wb.save(modelo)
         wb.close()
         pacote = pasta / ZIP
+        exemplo = BASE / "exemplos" / "programa_python.py"
+        incluir = (origem, BASE / "LEIA-ME.txt", modelo, exemplo)
         with ZipFile(pacote, "w", ZIP_DEFLATED, compresslevel=6) as z:
-            for arquivo in (origem, BASE / "LEIA-ME.txt", modelo):
+            for arquivo in incluir:
                 z.write(arquivo, arquivo.name)
         teste = pasta / "Instalação limpa"
         with ZipFile(pacote) as z:
-            if z.testzip() or set(z.namelist()) != {NOME, "Modelo.xlsx", "LEIA-ME.txt"}:
+            if z.testzip() or set(z.namelist()) != {NOME, "Modelo.xlsx", "LEIA-ME.txt", exemplo.name}:
                 raise RuntimeError("Conteúdo inesperado no ZIP")
             z.extractall(teste)
         ambiente = os.environ.copy()
@@ -46,6 +48,9 @@ def gerar(origem: Path):
         relatorio = json.loads((teste / "dados" / "autoteste.json").read_text(encoding="utf-8"))
         if processo.returncode or not relatorio.get("ok"):
             raise RuntimeError(relatorio.get("erro", "Falha no autoteste"))
+        if not relatorio.get("python_portatil"):
+            raise RuntimeError("O executável precisa incluir e testar o interpretador Python.")
+        print("Python incorporado: OK")
         print("Autoteste do ZIP:", relatorio["habitual"], relatorio["resumo"])
         hashes = []
         for item in (teste / NOME, pacote):

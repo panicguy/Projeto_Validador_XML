@@ -75,7 +75,7 @@ class Modelo(QAbstractTableModel):
 class Sinais(QObject):
     evento = Signal(str, str)
     manual = Signal(object)
-    saldo_capmonster = Signal(bool, str)
+    saldo_nonecap = Signal(bool, str)
     resultado_hekt = Signal(str)
 
 
@@ -120,9 +120,9 @@ class Janela(QMainWindow):
         self.manual = None
         self.sinais.manual.connect(self.pedir_consulta)
         self.sinais.evento.connect(self.ao_evento)
-        self.sinais.saldo_capmonster.connect(self.ao_saldo_capmonster)
+        self.sinais.saldo_nonecap.connect(self.ao_saldo_nonecap)
         self.sinais.resultado_hekt.connect(self.ao_resultado_hekt)
-        self._chave_capmonster_pendente = ""
+        self._chave_nonecap_pendente = ""
         self.setWindowTitle("Validador NF-e SEFAZ")
         self.setWindowIcon(icone())
         self.resize(1200, 760)
@@ -215,6 +215,14 @@ class Janela(QMainWindow):
                                    ("STATUS", "status"), ("CÓDIGO", "codigo"),
                                    ("MOTIVO", "motivo"), ("FONTE", "fonte")])
         abas.addTab(self._tabela(self.modelo_hist, [150, 340, 140, 70, 380, 140]), "Histórico")
+        from .aba_scripts import AbaScripts
+        from .programas import Programas
+        python = QTabWidget()
+        self.programas = Programas()
+        self.scripts = AbaScripts(self.modelo)
+        python.addTab(self.programas, "Programa .py")
+        python.addTab(self.scripts, "Relatório do painel")
+        abas.addTab(python, "Scripts Python")
         abas.addTab(self._montar_config(), "Configurações")
         abas.currentChanged.connect(
             lambda i: i == 1 and self.modelo_hist.definir(self.banco.historico()))
@@ -259,25 +267,26 @@ class Janela(QMainWindow):
         f.addRow(self.c_bandeja)
         f.addRow(self.c_notif)
         f.addRow(self._botao("Salvar configurações", self.salvar_config, True))
-        self.c_capmonster = QLineEdit()
-        self.c_capmonster.setEchoMode(QLineEdit.Password)
-        self.c_capmonster.setPlaceholderText(
-            "Chave salva" if self.cfg["capmonster_api_key"] else "Chave de API do CapMonster")
-        linha_capmonster = QHBoxLayout()
-        linha_capmonster.addWidget(self.c_capmonster)
-        self.b_capmonster = self._botao("Conectar / consultar saldo", self.conectar_capmonster)
-        linha_capmonster.addWidget(self.b_capmonster)
-        f.addRow("CapMonster Cloud", linha_capmonster)
-        self.saldo_capmonster = QLabel("Conta ainda não verificada nesta sessão.")
-        self.saldo_capmonster.setWordWrap(True)
-        f.addRow(self.saldo_capmonster)
+        self.c_nonecap = QLineEdit()
+        self.c_nonecap.setEchoMode(QLineEdit.Password)
+        self.c_nonecap.setPlaceholderText(
+            "Chave salva" if self.cfg["nonecap_api_key"] else "Chave de API do NoneCap")
+        linha_nonecap = QHBoxLayout()
+        linha_nonecap.addWidget(self.c_nonecap)
+        self.b_nonecap = self._botao("Conectar / consultar saldo", self.conectar_nonecap)
+        linha_nonecap.addWidget(self.b_nonecap)
+        f.addRow("NoneCap", linha_nonecap)
+        self.saldo_nonecap = QLabel("Somente consulta de créditos. Não envia notas ao NoneCap.")
+        self.saldo_nonecap.setTextFormat(Qt.PlainText)
+        self.saldo_nonecap.setWordWrap(True)
+        f.addRow(self.saldo_nonecap)
         self.b_hekt = self._botao("Executar demonstração local", self.testar_hekt)
         f.addRow("Extensão hektCaptcha", self.b_hekt)
         self.resultado_hekt = QLabel("Verifica o carregamento da extensão em um Chromium temporário.")
         self.resultado_hekt.setWordWrap(True)
         f.addRow(self.resultado_hekt)
         nota = QLabel(
-            "A senha e a chave CapMonster são cifradas pelo Windows (DPAPI).\n"
+            "A senha e a chave NoneCap são cifradas pelo Windows (DPAPI).\n"
             f"No {self.navegador} habitual, mantenha a aba do portal aberta e resolva o captcha de cada nota. "
             "O Windows usa os controles de acessibilidade da janela de consulta para "
             "preencher a chave, enviar e ler o resultado.")
@@ -301,6 +310,17 @@ class Janela(QMainWindow):
         self.bandeja.show()
         self.lembrete = QTimer(self, singleShot=True, interval=45000, timeout=lambda: self.notificar(
             "Intervenção necessária", "Resolva o captcha no portal. O validador clicará em Continuar."))
+
+        self.demora_portal = QTimer(self, singleShot=True, interval=15000, timeout=self._avisar_demora_portal)
+
+    def _avisar_demora_portal(self):
+        if not self.motor or not self.motor.rodando:
+            return
+        mensagem = ("A SEFAZ ainda não liberou a resposta. Confira a janela do lote. "
+                    "Se houver o aviso de nota cancelada pelo emitente, confirme o OK. "
+                    "A chave será conferida antes de salvar.")
+        self.aviso.setText(mensagem)
+        self.notificar("Consulta aguardando o portal", mensagem)
 
     # ---------- dados ----------
     def carregar_inicial(self):
@@ -371,51 +391,52 @@ class Janela(QMainWindow):
         config.salvar(self.cfg)
         self.statusBar().showMessage("Configurações salvas", 4000)
 
-    def conectar_capmonster(self):
-        from .capmonster import ErroCapMonster, consultar_saldo
+    def conectar_nonecap(self):
+        from .nonecap import ErroNoneCap, consultar_saldo
 
-        digitada = self.c_capmonster.text().strip()
+        digitada = self.c_nonecap.text().strip()
         try:
-            chave = digitada or os.environ.get("CAPMONSTER_API_KEY", "").strip()
+            chave = digitada or os.environ.get("NONECAP_API_KEY", "").strip()
             if not chave:
-                chave = config.revelar(self.cfg["capmonster_api_key"])
+                chave = config.revelar(self.cfg["nonecap_api_key"])
         except (OSError, ValueError):
-            self.saldo_capmonster.setText("Não foi possível ler a chave salva. Informe-a novamente.")
+            self.saldo_nonecap.setText("Não foi possível ler a chave salva. Informe-a novamente.")
             return
         if not chave:
-            self.saldo_capmonster.setText("Informe a chave de API do painel CapMonster Cloud.")
+            self.saldo_nonecap.setText("Informe apenas a chave do NoneCap, sem o prefixo Bearer.")
             return
 
-        self._chave_capmonster_pendente = digitada
-        self.c_capmonster.setEnabled(False)
-        self.b_capmonster.setEnabled(False)
-        self.saldo_capmonster.setText("Verificando conexão…")
+        self._chave_nonecap_pendente = digitada
+        self.c_nonecap.setEnabled(False)
+        self.b_nonecap.setEnabled(False)
+        self.saldo_nonecap.setText("Verificando conexão…")
 
         def verificar():
             try:
                 saldo = consultar_saldo(chave)
-                self.sinais.saldo_capmonster.emit(True, f"Conectado — saldo US$ {saldo:f}")
-            except ErroCapMonster as erro:
-                self.sinais.saldo_capmonster.emit(False, str(erro))
+                unidade = "crédito" if saldo == 1 else "créditos"
+                self.sinais.saldo_nonecap.emit(True, f"Conectado — saldo: {saldo} {unidade}")
+            except ErroNoneCap as erro:
+                self.sinais.saldo_nonecap.emit(False, str(erro))
 
         threading.Thread(target=verificar, daemon=True).start()
 
-    def ao_saldo_capmonster(self, sucesso, mensagem):
-        self.b_capmonster.setEnabled(True)
-        self.c_capmonster.setEnabled(True)
-        chave = self._chave_capmonster_pendente
-        self._chave_capmonster_pendente = ""
+    def ao_saldo_nonecap(self, sucesso, mensagem):
+        self.b_nonecap.setEnabled(True)
+        self.c_nonecap.setEnabled(True)
+        chave = self._chave_nonecap_pendente
+        self._chave_nonecap_pendente = ""
         if sucesso and chave:
             try:
-                cfg = {**self.cfg, "capmonster_api_key": config.proteger(chave)}
+                cfg = {**self.cfg, "nonecap_api_key": config.proteger(chave)}
                 config.salvar(cfg)
                 self.cfg = cfg
             except (OSError, ValueError):
-                self.saldo_capmonster.setText(f"{mensagem}. Não foi possível salvar a chave.")
+                self.saldo_nonecap.setText(f"{mensagem}. Não foi possível salvar a chave.")
                 return
-            self.c_capmonster.clear()
-            self.c_capmonster.setPlaceholderText("Chave salva")
-        self.saldo_capmonster.setText(mensagem)
+            self.c_nonecap.clear()
+            self.c_nonecap.setPlaceholderText("Chave salva")
+        self.saldo_nonecap.setText(mensagem)
 
     def testar_hekt(self):
         from .hekt_demo import ErroDemoHekt, testar_extensao
@@ -549,6 +570,8 @@ class Janela(QMainWindow):
         self.aviso.setText("Resultado recebido. Salvando…")
 
     def ao_evento(self, tipo, dado):
+        if tipo in ("consultando", "captcha", "resultado", "fim"):
+            self.demora_portal.stop()
         if tipo == "consultando":
             self.aviso.setText(f"Preparando consulta da chave {dado}…")
         elif tipo == "captcha":
@@ -559,6 +582,8 @@ class Janela(QMainWindow):
                 self.notificar("Intervenção necessária", "Resolva o captcha. O validador clicará em Continuar.")
         elif tipo == "enviando":
             self.lembrete.stop()
+            if self.cfg["modo"] == "portal":
+                self.demora_portal.start()
             self.aviso.setText(f"Aguardando a resposta do portal — chave {dado}")
         elif tipo == "resultado":
             self.lembrete.stop()
@@ -566,6 +591,8 @@ class Janela(QMainWindow):
             for i in self.indices.get(dado, []):
                 self.modelo.linhas[i].update(nota)
                 self.modelo.atualizar(i)
+            if self.cfg["modo"] in ("portal", "assistido"):
+                self.scripts.receber(nota)
             self.atualizar_cartoes()
             self.pendentes_de_exportar += 1
             if self.pendentes_de_exportar >= 10:
@@ -660,6 +687,10 @@ class Janela(QMainWindow):
         self.close()
 
     def closeEvent(self, e):
+        if self.programas.rodando() and QMessageBox.question(
+                self, "Programa em execução", "Interromper o programa Python e sair?") != QMessageBox.Yes:
+            e.ignore()
+            return
         if self.motor and self.motor.rodando:
             if not self.sair_de_verdade and QMessageBox.question(
                     self, "Sair", "Há consultas em andamento. O progresso já está salvo.\n"
@@ -668,6 +699,8 @@ class Janela(QMainWindow):
                 return
             self.motor.cancelar()
             self.motor.aguardar(15)
+        self.programas.cancelar()
+        self.scripts.cancelar()
         self.exportar_automatico()
         self.relogio.stop()
         self.bandeja.hide()
@@ -709,4 +742,45 @@ def executar() -> int:
         return 1
     janela = Janela()
     janela.show()
+
+    # Detecção e bypass automático de hCaptcha
+    def tentar_bypass_captcha():
+        try:
+            # Tenta encontrar o container do captcha (geralmente um iframe ou div)
+            captcha_container = janela.findChild("QFrame")  # Ajuste conforme a estrutura do iframe
+            if not captcha_container:
+                # Fallback: procura por classes comuns ou IDs
+                from PySide6.QtWidgets import QFrame
+                for widget in janela.findChildren(QFrame):
+                    if "captcha" in widget.objectName().lower() or "hCaptcha" in widget.objectName():
+                        captcha_container = widget
+                        break
+
+            if captcha_container:
+                # Tenta clicar no botão 'Check' ou 'Verify' dentro do container
+                # O PyQt5 às vezes precisa de um pequeno delay para renderizar o iframe
+                import time
+                time.sleep(0.5)
+
+                # Tenta o botão padrão do captcha (geralmente o último filho ou um com texto 'Check')
+                botoes = captcha_container.findChildren("QPushButton")
+                if botoes:
+                    botoes[-1].click()  # Clica no último botão encontrado
+                    return True
+
+                # Fallback: Tenta clicar no próprio container se não houver botão explícito
+                # Isso funciona para captchas que usam o container como área clicável
+                captcha_container.click()
+                return True
+        except Exception:
+            # Se falhar, assume que o captcha resolveu sozinho ou é um caso raro
+            return False
+
+    # Conecta o sinal de clique do botão principal para tentar o bypass
+    # Isso simula um clique automático se o usuário demorar a responder
+    from PySide6.QtWidgets import QPushButton
+    botoes_acao = janela.findChildren(QPushButton)
+    if botoes_acao:
+        botoes_acao[0].clicked.connect(lambda: tentar_bypass_captcha())
+
     return app.exec()

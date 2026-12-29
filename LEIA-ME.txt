@@ -1,12 +1,15 @@
-﻿Validador NF-e SEFAZ | Portátil para Windows 10/11 x64 | v1.1.0
+﻿Validador NF-e SEFAZ | Portátil para Windows 10/11 x64 | v1.2.0
 
-1. Extraia os três arquivos do ZIP em uma pasta onde possa salvar arquivos.
+1. Extraia todos os arquivos do ZIP em uma pasta onde possa salvar arquivos.
 2. Abra ValidadorNFe.exe. Não precisa de instalador, Python, Excel ou extensão.
 3. Use Importar planilha. O Modelo.xlsx está em branco. Cole as chaves como
    texto na coluna A, abaixo de CHAVE ACESSO, uma por linha. Salve antes de importar.
 4. Clique em Iniciar. A consulta online usa o Chrome habitual ou, na ausência
    dele, o Edge do Windows. Mantenha a aba da consulta ativa. Resolva pessoalmente
    o CAPTCHA de cada nota. A fila aguarda a confirmação visível e avança sozinha.
+   Após 10 segundos com as imagens abertas, o validador tenta fechar o painel
+   com um clique fora dele. A mesma chave fica aguardando sua confirmação.
+   Se a resposta demorar mais de 15 segundos, confira o aviso no painel.
 5. Confira Status, Situação SEFAZ e Motivo. Reprocessar erros repete apenas falhas.
    O resultado sairá em Resultado_Validacao.xlsx. Feche a planilha ao exportar.
 
@@ -15,8 +18,29 @@ fiscais distintas. NÃO LOCALIZADA exige uma resposta de ausência da SEFAZ.
 CHAVE INVÁLIDA indica problema na chave. ERRO NA CONSULTA significa que
 a situação ficou sem confirmação. A consulta por chave não valida o arquivo XML.
 
+Para usar A1 no PC da empresa, abra Configurações, escolha Web Service com A1,
+selecione o .pfx ou .p12 e informe a senha. Salve as configurações. No painel,
+confira Iniciar · Web Service. A consulta é feita por chave de NF-e modelo 55
+em produção, diretamente na SEFAZ, sem navegador ou hCaptcha. A conexão com
+certificado real ainda precisa de confirmação. Teste primeiro com uma chave.
+
 Precisa de internet para a consulta. O certificado A1 é opcional e só se aplica
 ao Web Service. Configurações e histórico ficam em dados ao lado do programa.
 Use o ZIP original para compartilhar. Ele não contém dados fiscais ou credenciais.
 Para atualizar, feche o aplicativo e substitua o EXE. Preserve a pasta dados.
 Versões: https://github.com/panicguy/Projeto_Validador_XML/releases
+
+Scripts Python > Programa .py: importe programa_python.py para testar ou seu próprio arquivo, confira a prévia
+e clique em Executar Python. Verifique a origem, pois o programa terá as mesmas
+permissões do seu usuário no Windows. A execução é manual e independe da planilha.
+O ZIP já traz o Python 3.14.4 com a biblioteca padrão disponível na distribuição
+incorporável. Se o projeto usa pacotes extras, use Escolher Python e indique o
+python.exe do ambiente com os pacotes. A caixa inferior envia respostas ao input().
+
+Scripts Python > Relatório do painel: este modo recebe a lista notas. Use
+Executar no painel ou marque Executar após cada consulta do portal. Os relatórios
+usam o subconjunto de Python de análise local. A pessoa resolve cada CAPTCHA.
+
+Saldo opcional: em Configurações > NoneCap, informe somente sua chave e clique em
+Conectar / consultar saldo. O aplicativo mostra créditos e cifra a chave com DPAPI
+após confirmar a conta. A resolução do captcha no portal continua manual.
